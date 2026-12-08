@@ -173,9 +173,10 @@ def _convert_to_rgb(image: Image.Image) -> Image.Image:
     background before the final RGB conversion.
 
     Returns:
-        The image in RGB mode, or the input unchanged if already RGB.
+        The image in RGB mode, or the input unchanged if already RGB without a
+        transparent color.
     """
-    if image.mode == "RGB":
+    if image.mode == "RGB" and "transparency" not in image.info:
         return image
     if image.mode != "RGBA":
         image = image.convert("RGBA")

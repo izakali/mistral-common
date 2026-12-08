@@ -318,3 +318,17 @@ def test_transform_image_returns_float32() -> None:
     pil_img = _create_test_image((128, 128))
     transformed = transform_image(pil_img, (64, 64))
     assert transformed.dtype == np.float32, f"Expected float32 but got {transformed.dtype}"
+
+
+def test_transform_image_whitens_rgb_png_transparent_color() -> None:
+    keyed = Image.new("RGB", (2, 2), (255, 0, 0))
+    keyed.putpixel((1, 1), (0, 0, 255))
+    buffer = BytesIO()
+    keyed.save(buffer, format="PNG", transparency=(255, 0, 0))
+    buffer.seek(0)
+    loaded = Image.open(buffer)
+    assert loaded.mode == "RGB"
+
+    expected = Image.new("RGB", (2, 2), (255, 255, 255))
+    expected.putpixel((1, 1), (0, 0, 255))
+    np.testing.assert_array_equal(transform_image(loaded, (2, 2)), transform_image(expected, (2, 2)))
