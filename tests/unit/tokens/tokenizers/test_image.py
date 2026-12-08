@@ -1,5 +1,7 @@
 import base64
+import struct
 import traceback
+import zlib
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -8,7 +10,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 import pytest
 import requests
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
 from mistral_common.protocol.instruct.chunk import ImageChunk, ImageURLChunk
 from mistral_common.tokens.tokenizers.image import (
@@ -321,14 +323,59 @@ def test_transform_image_returns_float32() -> None:
 
 
 def test_transform_image_whitens_rgb_png_transparent_color() -> None:
-    keyed = Image.new("RGB", (2, 2), (255, 0, 0))
-    keyed.putpixel((1, 1), (0, 0, 255))
+    """An 8-bit RGB PNG with a tRNS color key has its keyed pixels whitened."""
+    keyed = Image.new(mode="RGB", size=(2, 2), color=(255, 0, 0))
+    keyed.putpixel(xy=(1, 1), value=(0, 0, 255))
     buffer = BytesIO()
     keyed.save(buffer, format="PNG", transparency=(255, 0, 0))
     buffer.seek(0)
-    loaded = Image.open(buffer)
+    loaded = Image.open(fp=buffer)
     assert loaded.mode == "RGB"
 
-    expected = Image.new("RGB", (2, 2), (255, 255, 255))
-    expected.putpixel((1, 1), (0, 0, 255))
-    np.testing.assert_array_equal(transform_image(loaded, (2, 2)), transform_image(expected, (2, 2)))
+    expected = Image.new(mode="RGB", size=(2, 2), color=(255, 255, 255))
+    expected.putpixel(xy=(1, 1), value=(0, 0, 255))
+    np.testing.assert_array_equal(
+        transform_image(image=loaded, new_size=(2, 2)), transform_image(image=expected, new_size=(2, 2))
+    )
+
+
+def test_transform_image_ignores_png_text_named_transparency() -> None:
+    """A PNG text chunk named `transparency` is not mistaken for a color key."""
+    opaque = Image.new(mode="RGB", size=(2, 2), color=(10, 20, 30))
+    text = PngImagePlugin.PngInfo()
+    text.add_text(key="transparency", value="descriptive text")
+    buffer = BytesIO()
+    opaque.save(buffer, format="PNG", pnginfo=text)
+    buffer.seek(0)
+    loaded = Image.open(fp=buffer)
+    assert loaded.info["transparency"] == "descriptive text"
+
+    np.testing.assert_array_equal(
+        transform_image(image=loaded, new_size=(2, 2)), transform_image(image=opaque, new_size=(2, 2))
+    )
+
+
+def test_transform_image_ignores_16bit_rgb_png_transparent_color() -> None:
+    """A 16-bit tRNS key cannot be matched on Pillow's 8-bit pixels, so no pixel is whitened."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    pixels = [(0x1234, 0x5678, 0x9ABC), (0x3434, 0x7878, 0xBCBC)]
+    rows = b"\x00" + b"".join(struct.pack(">HHH", *pixel) for pixel in pixels)
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(kind=b"IHDR", data=struct.pack(">IIBBBBB", 2, 1, 16, 2, 0, 0, 0))
+        + chunk(kind=b"tRNS", data=struct.pack(">HHH", *pixels[0]))
+        + chunk(kind=b"IDAT", data=zlib.compress(rows))
+        + chunk(kind=b"IEND", data=b"")
+    )
+    loaded = Image.open(fp=BytesIO(png))
+    assert loaded.mode == "RGB"
+    assert loaded.info["transparency"] == pixels[0]
+
+    opaque = loaded.copy()
+    opaque.info.pop("transparency")
+    np.testing.assert_array_equal(
+        transform_image(image=loaded, new_size=(2, 1)), transform_image(image=opaque, new_size=(2, 1))
+    )

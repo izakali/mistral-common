@@ -166,17 +166,39 @@ class ImageConfig:
         assert self.spatial_merge_size > 0, f"spatial_merge_size must be > 0, got {self.spatial_merge_size}"
 
 
+def _has_8bit_rgb_transparency_key(image: Image.Image) -> bool:
+    r"""Check whether an RGB image carries a transparent color usable on its 8-bit pixels.
+
+    PNG text chunks also land in `image.info`, so a text field named `transparency`
+    must not be taken for a color key. Pillow reduces 16-bit PNG samples to 8 bits
+    but keeps the 16-bit `tRNS` key, which can no longer be matched exactly.
+
+    Args:
+        image: The RGB image to inspect.
+
+    Returns:
+        True if `image.info["transparency"]` is a 3-tuple of integers in [0, 255].
+    """
+    key = image.info.get("transparency")
+    return (
+        isinstance(key, tuple) and len(key) == 3 and all(isinstance(value, int) and 0 <= value <= 255 for value in key)
+    )
+
+
 def _convert_to_rgb(image: Image.Image) -> Image.Image:
     r"""Convert a PIL image to RGB.
 
-    Transparent areas become white: RGBA images are composited over a white
-    background before the final RGB conversion.
+    Transparent areas become white: images with an alpha channel or a transparent
+    color are composited over a white background before the final RGB conversion.
+
+    Args:
+        image: The image to convert.
 
     Returns:
         The image in RGB mode, or the input unchanged if already RGB without a
-        transparent color.
+        usable transparent color.
     """
-    if image.mode == "RGB" and "transparency" not in image.info:
+    if image.mode == "RGB" and not _has_8bit_rgb_transparency_key(image=image):
         return image
     if image.mode != "RGBA":
         image = image.convert("RGBA")
